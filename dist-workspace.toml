@@ -18,3 +18,9 @@ tap = "TanvirAnjumApurbo/homebrew-tap"
 # publish to patch the generated installer's Windows zip extraction (see npm.yml);
 # the npm package is still BUILT because "npm" stays in `installers` above.
 publish-jobs = ["homebrew", "./npm", "./crates-io"]
+
+# GitHub retired the `macos-14` runner image that dist 0.32 picks by default for
+# Apple Silicon ("The configuration 'macos-14-arm64-us-default' is not
+# supported"), so pin a supported image.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
