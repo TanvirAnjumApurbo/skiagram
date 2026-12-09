@@ -10,6 +10,7 @@ edition = "2021"
 license = "MIT"
 rust-version = "1.87"
 repository = "https://github.com/TanvirAnjumApurbo/skiagram"
+homepage = "https://github.com/TanvirAnjumApurbo/skiagram"
 documentation = "https://docs.rs/skiagram-core"
 authors = ["Tanvir Anjum Apurbo"]
 keywords = ["tokens", "llm", "cli", "tui", "claude"]
