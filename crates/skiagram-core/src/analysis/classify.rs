@@ -404,43 +404,17 @@ pub fn classify(
     }
 }
 
-/// Add one deduplicated request into a [`Rollup`].
-///
-/// `Rollup`'s own per-record `add` is private to [`super::aggregate`], so this
-/// mirrors it exactly (same fields, same `pricing::cost_usd` call) over the
-/// already-deduplicated record — keeping per-type totals reconciled with the
-/// summary's grand totals (CLAUDE.md §8.1, §8.4, §8.5).
+/// Add one deduplicated request into a [`Rollup`] — the exact same per-record
+/// accounting `summary` uses (same fields, same dated pricing), so per-type
+/// totals reconcile with the summary's grand totals (CLAUDE.md §8.1, §8.4, §8.5).
 fn add_record(into: &mut Rollup, rec: &UsageRecord, pricing: &PricingTable) {
-    let u = &rec.usage;
-    into.requests += 1;
-    into.input += u.input.unwrap_or(0);
-    into.output += u.output.unwrap_or(0);
-    into.cache_creation += u.cache_creation.unwrap_or(0);
-    into.cache_read += u.cache_read.unwrap_or(0);
-    if u.input.is_none()
-        || u.output.is_none()
-        || u.cache_creation.is_none()
-        || u.cache_read.is_none()
-    {
-        into.incomplete_requests += 1;
-    }
-    match pricing.cost_usd(rec.model.as_deref(), u) {
-        Some(cost) => into.cost_usd += cost,
-        None => into.unpriced_requests += 1,
-    }
+    into.add(rec, pricing);
 }
 
 /// Fold one [`Rollup`]'s totals into another (for per-type aggregation of
 /// already-built per-group rollups).
 fn merge_rollup(into: &mut Rollup, from: &Rollup) {
-    into.requests += from.requests;
-    into.input += from.input;
-    into.output += from.output;
-    into.cache_creation += from.cache_creation;
-    into.cache_read += from.cache_read;
-    into.incomplete_requests += from.incomplete_requests;
-    into.cost_usd += from.cost_usd;
-    into.unpriced_requests += from.unpriced_requests;
+    into.merge(from);
 }
 
 /// Classify a single session into a [`TaskType`] with a confidence and the

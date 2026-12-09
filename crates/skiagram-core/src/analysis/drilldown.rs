@@ -145,7 +145,7 @@ fn session_turns(session: &Session, filter: &Filter, pricing: &PricingTable) -> 
                 .cloned()
                 .unwrap_or_default();
             Turn {
-                cost_usd: pricing.cost_usd(rec.model.as_deref(), &rec.usage),
+                cost_usd: pricing.cost_usd_at(rec.model.as_deref(), &rec.usage, rec.ts),
                 request_id: rec.request_id,
                 ts: rec.ts,
                 model: rec.model,

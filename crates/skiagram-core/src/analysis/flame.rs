@@ -271,14 +271,16 @@ pub fn fold(
     for session in sessions {
         let (records, _stats) = dedup_session(session, filter.since);
         for rec in records {
-            // Cost: refuse unknown models or missing category rates (§8.7).
+            // Cost: refuse unknown models or missing category rates (§8.7). The
+            // rate is the one in effect on the request's UTC date, exactly as in
+            // `summary`, so the two never drift.
             let pricing = match metric {
                 FlameMetric::Tokens => None,
                 FlameMetric::Cost => {
                     match rec
                         .model
                         .as_deref()
-                        .and_then(|model| pricing_table.lookup(model))
+                        .and_then(|model| pricing_table.lookup_at(model, rec.ts))
                     {
                         Some(p) => Some(p),
                         None => {
@@ -300,7 +302,7 @@ pub fn fold(
                 short_session(rec.parent_session.as_deref().unwrap_or(&rec.session_id));
             let model = rec.model.clone().unwrap_or_else(|| UNKNOWN_MODEL.into());
 
-            let Some(leaves) = leaves(&rec.usage, pricing) else {
+            let Some(leaves) = leaves(&rec.usage, pricing.as_ref()) else {
                 unpriced_requests += 1;
                 continue;
             };

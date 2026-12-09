@@ -28,7 +28,14 @@ pub struct Filter {
 pub struct Rollup {
     pub requests: u64,
     pub input: u64,
+    /// Output tokens, EXCLUDING thinking that the agent reported as a separate
+    /// count (that share is in `thinking`). When an agent does not report a
+    /// thinking count, its thinking stays inside this figure (§8.2).
     pub output: u64,
+    /// Thinking / reasoning tokens the agent reported as their own count (Claude
+    /// Code `output_tokens_details.thinking_tokens`, Codex/Copilot reasoning,
+    /// Gemini thoughts). Billed at the output rate; disjoint from `output`.
+    pub thinking: u64,
     pub cache_creation: u64,
     pub cache_read: u64,
     /// Requests with at least one unknown core usage field — the sums above are
@@ -41,11 +48,14 @@ pub struct Rollup {
 }
 
 impl Rollup {
+    /// Add one deduplicated request, priced at the rate in effect on its UTC
+    /// date (official dated windows apply; §8.7).
     pub(crate) fn add(&mut self, rec: &UsageRecord, pricing: &PricingTable) {
         self.requests += 1;
         let u = &rec.usage;
         self.input += u.input.unwrap_or(0);
         self.output += u.output.unwrap_or(0);
+        self.thinking += u.thinking.unwrap_or(0);
         self.cache_creation += u.cache_creation.unwrap_or(0);
         self.cache_read += u.cache_read.unwrap_or(0);
         if u.input.is_none()
@@ -55,14 +65,29 @@ impl Rollup {
         {
             self.incomplete_requests += 1;
         }
-        match pricing.cost_usd(rec.model.as_deref(), u) {
+        match pricing.cost_usd_at(rec.model.as_deref(), u, rec.ts) {
             Some(cost) => self.cost_usd += cost,
             None => self.unpriced_requests += 1,
         }
     }
 
+    /// Fold another rollup's totals into this one.
+    pub(crate) fn merge(&mut self, from: &Rollup) {
+        self.requests += from.requests;
+        self.input += from.input;
+        self.output += from.output;
+        self.thinking += from.thinking;
+        self.cache_creation += from.cache_creation;
+        self.cache_read += from.cache_read;
+        self.incomplete_requests += from.incomplete_requests;
+        self.cost_usd += from.cost_usd;
+        self.unpriced_requests += from.unpriced_requests;
+    }
+
+    /// Every known token, including separately reported thinking — equals the
+    /// sum of the requests' [`crate::model::Usage::known_total`].
     pub fn total_tokens(&self) -> u64 {
-        self.input + self.output + self.cache_creation + self.cache_read
+        self.input + self.output + self.thinking + self.cache_creation + self.cache_read
     }
 }
 
@@ -166,11 +191,7 @@ pub fn aggregate(
         summary.skipped_lines += session.skipped_lines;
 
         let (records, stats) = dedup_session(session, filter.since);
-        summary.dedup.duplicate_lines_collapsed += stats.duplicate_lines_collapsed;
-        summary.dedup.naive_known_tokens += stats.naive_known_tokens;
-        summary.dedup.requests_with_thinking += stats.requests_with_thinking;
-        summary.dedup.requests_with_encrypted_thinking += stats.requests_with_encrypted_thinking;
-        summary.dedup.thinking_chars_total += stats.thinking_chars_total;
+        summary.dedup.merge(&stats);
 
         // Tool + compaction stats come straight from events (they carry no usage).
         for event in &session.events {
@@ -232,8 +253,12 @@ pub fn aggregate(
             }
             if let Some(model) = &rec.model {
                 // A known model can still be unpriceable when this request uses a
-                // provider-specific token category for which no public rate exists.
-                if pricing.cost_usd(Some(model), &rec.usage).is_none() {
+                // provider-specific token category for which no public rate exists
+                // (or falls in a dated window whose rate was not published).
+                if pricing
+                    .cost_usd_at(Some(model), &rec.usage, rec.ts)
+                    .is_none()
+                {
                     summary.unpriced_models.insert(model.clone());
                 }
             }

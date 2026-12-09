@@ -60,6 +60,8 @@ fn summary_json_has_exact_deduplicated_numbers() {
     assert_eq!(v["totals"]["requests"], 2);
     assert_eq!(v["totals"]["input"], 900);
     assert_eq!(v["totals"]["output"], 80);
+    // `thoughts` are reported as their own count, disjoint from output.
+    assert_eq!(v["totals"]["thinking"], 80);
     assert_eq!(v["totals"]["cache_read"], 1300);
     assert_eq!(v["totals"]["cache_creation"], 0);
     // Gemini reports no cache-creation, so that field is UNKNOWN (None) on every
@@ -82,11 +84,13 @@ fn summary_json_has_exact_deduplicated_numbers() {
     assert_eq!(v["dedup"]["duplicate_lines_collapsed"], 0);
     assert_eq!(v["dedup"]["naive_known_tokens"], 2360);
 
-    // Thinking ATTRIBUTION: Gemini `thoughts` are plaintext, so measurable. g1 has
-    // 37 chars ("Planning" + "Outline the summary approach."); none encrypted.
+    // Thinking ATTRIBUTION: Gemini reports `thoughts` as an exact token count, so
+    // g1's thinking is counted from it — its 37 visible chars are not needed for
+    // an estimate, and nothing is unmeasurable.
     assert_eq!(v["dedup"]["requests_with_thinking"], 1);
+    assert_eq!(v["dedup"]["requests_with_reported_thinking"], 1);
     assert_eq!(v["dedup"]["requests_with_encrypted_thinking"], 0);
-    assert_eq!(v["dedup"]["thinking_chars_total"], 37);
+    assert_eq!(v["dedup"]["thinking_chars_total"], 0);
 
     // MCP-server attribution survives via the gemini message's toolCalls.
     assert_eq!(v["by_tool"]["mcp__acme-db__query"]["calls"], 1);

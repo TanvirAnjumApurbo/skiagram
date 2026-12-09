@@ -60,6 +60,7 @@ fn rollup_cells(r: &Rollup) -> Vec<Cell> {
         num(fmt_count(r.requests)),
         num(fmt_count(r.input)),
         num(fmt_count(r.output)),
+        num(fmt_count(r.thinking)),
         num(fmt_count(r.cache_read)),
         num(fmt_count(r.cache_creation)),
         num(fmt_count(r.total_tokens())),
@@ -78,10 +79,11 @@ fn cost_or_unknown(r: &Rollup) -> String {
     }
 }
 
-const ROLLUP_HEADERS: [&str; 7] = [
+const ROLLUP_HEADERS: [&str; 8] = [
     "Requests",
     "Input",
     "Output",
+    "Thinking",
     "Cache read",
     "Cache write",
     "Total tokens",
@@ -116,7 +118,16 @@ fn accounting_notes(summary: &Summary) {
             overcount
         );
     }
-    if d.requests_with_thinking > 0 {
+    if d.requests_with_reported_thinking > 0 {
+        println!(
+            "thinking: {} token(s) reported by the agent across {} request(s) — the Thinking \
+             column, billed at the output rate",
+            fmt_count(summary.totals.thinking),
+            fmt_count(d.requests_with_reported_thinking),
+        );
+    }
+    let unreported = d.requests_with_unreported_thinking();
+    if unreported > 0 {
         let est = d.thinking_tokens_estimate();
         let enc = d.requests_with_encrypted_thinking;
         let detail = if enc > 0 {
@@ -130,8 +141,9 @@ fn accounting_notes(summary: &Summary) {
             format!(" — visible thinking ≈{} est. token(s)", fmt_count(est))
         };
         println!(
-            "extended thinking: used in {} of {} request(s); already counted inside Output above{}",
-            fmt_count(d.requests_with_thinking),
+            "extended thinking without a reported count: {} of {} request(s); already counted \
+             inside Output above{}",
+            fmt_count(unreported),
             fmt_count(summary.totals.requests),
             detail,
         );

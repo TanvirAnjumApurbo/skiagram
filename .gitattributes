@@ -2,3 +2,5 @@
 # Fixtures and snapshots are byte-compared by tests; never CRLF-convert them.
 *.jsonl text eol=lf
 *.snap text eol=lf
+# Compressed fixtures (Codex `.jsonl.zst` rollouts) are binary; never convert them.
+*.zst binary

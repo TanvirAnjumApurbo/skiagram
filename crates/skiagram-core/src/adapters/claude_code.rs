@@ -20,15 +20,28 @@
 //!   (current), with `input.description` / `input.subagent_type`.
 //! - `output_tokens` ALREADY includes extended-thinking tokens (VERIFIED on real
 //!   v2.1.178 data: thinking-only requests report output far larger than the
-//!   visible text alone) — do NOT add an estimate on top, or `known_total`
-//!   double-counts. Thinking blocks are frequently encrypted (`"thinking": ""` +
-//!   `signature`; ~85% of thinking requests on the sampled machine), so the
-//!   thinking SHARE of output is usually unmeasurable; that is surfaced honestly
-//!   (encrypted-thinking count), never guessed.
-//! - Bookkeeping line types carrying no spend (VERIFIED on real files): `summary`,
-//!   `mode`, `permission-mode`, `last-prompt`, `file-history-snapshot`,
-//!   `ai-title`, `custom-title`, `queue-operation`, `agent-name` — ignored without
-//!   counting as "skipped" so the skip stat means *unexpected*.
+//!   visible text alone) — never add an estimate on top, or `known_total`
+//!   double-counts. Since v2.1.3xx `usage.output_tokens_details.thinking_tokens`
+//!   reports that share exactly (VERIFIED 2026-12-09, v2.1.330: present on
+//!   22,372 of 22,469 assistant lines, always ≤ `output_tokens`, and identical
+//!   on every line of a request), so it is split out DISJOINTLY:
+//!   `thinking = thinking_tokens`, `output = output_tokens − thinking_tokens`.
+//!   Older lines lack it; their thinking stays inside `output` and is attributed
+//!   from visible chars (often encrypted: `"thinking": ""` + `signature`),
+//!   surfaced honestly, never guessed.
+//! - Billing modes (VERIFIED present on v2.1.330 usage): `usage.speed`
+//!   (`"standard"`; `"fast"` = Anthropic fast mode, priced from its own table)
+//!   and `usage.inference_geo` (`"global"` / `"not_available"`; `"us"` = US-only
+//!   inference, a published 1.1x). Non-standard modes are encoded as a model
+//!   variant (`claude-opus-5-5[fast]`, see [`crate::pricing::with_variants`]) so
+//!   they are priced correctly and show as their own model rows.
+//! - `usage.iterations` held one `message` entry equal to the top-level usage
+//!   on all 22,455 sampled lines. TODO(verify): advisor sub-inferences
+//!   (`advisorModel` is set, but none were invoked in the sample) were never
+//!   observed, so their accounting is unverified.
+//! - Bookkeeping line types carrying no spend (VERIFIED on real files through
+//!   v2.1.330) are ignored without counting as "skipped" so the skip stat means
+//!   *unexpected* — see [`is_bookkeeping`].
 //! - `attachment` lines (deferred-tool/skill listings, MCP instruction blocks,
 //!   IDE/file context, reminders) carry no spend but ARE kept as
 //!   `EventKind::Attachment` events — their category/size feed `analysis::context`
@@ -153,24 +166,7 @@ impl Adapter for ClaudeCode {
                 // events for context-bloat attribution (deferred-tool/skill listings,
                 // MCP instruction blocks, IDE/file context, reminders).
                 Some("attachment") => push_attachment(raw, &mut session),
-                // Bookkeeping lines that carry no token spend. VERIFIED present in
-                // real v2.1.162 files: ai-title / custom-title (session titles),
-                // queue-operation (message-queue ops), agent-name (sub-agent label),
-                // file-history-snapshot, mode, permission-mode, last-prompt. Kept
-                // `queued-message`/`progress` from older builds defensively.
-                Some(
-                    "summary"
-                    | "mode"
-                    | "permission-mode"
-                    | "last-prompt"
-                    | "file-history-snapshot"
-                    | "ai-title"
-                    | "custom-title"
-                    | "queue-operation"
-                    | "agent-name"
-                    | "queued-message"
-                    | "progress",
-                ) => {}
+                Some(kind) if is_bookkeeping(kind) => {}
                 other => {
                     session.skipped_lines += 1;
                     tracing::debug!(
@@ -191,6 +187,48 @@ impl Adapter for ClaudeCode {
             .map(|(model, _)| model);
         Ok(session)
     }
+}
+
+/// Line types that carry no token spend. VERIFIED in real files: v2.1.162 —
+/// ai-title / custom-title (session titles), queue-operation, agent-name,
+/// file-history-snapshot, mode, permission-mode, last-prompt; v2.1.330 —
+/// api-request / api-request-blob / api-request-shape / api-request-route
+/// (request bookkeeping; usage stays on the assistant line), cost-state
+/// (Claude Code's own running cost tally), data-flow-records /
+/// data-flow-incomplete, atis-latch, session-owner, file-history-delta,
+/// tools-used, frame-link, derived-from, artifact-autoreact-ledger,
+/// artifact-comment-monitor. `queued-message` / `progress` / `summary` are kept
+/// from older builds defensively.
+fn is_bookkeeping(kind: &str) -> bool {
+    matches!(
+        kind,
+        "summary"
+            | "mode"
+            | "permission-mode"
+            | "last-prompt"
+            | "file-history-snapshot"
+            | "file-history-delta"
+            | "ai-title"
+            | "custom-title"
+            | "queue-operation"
+            | "agent-name"
+            | "queued-message"
+            | "progress"
+            | "api-request"
+            | "api-request-blob"
+            | "api-request-shape"
+            | "api-request-route"
+            | "cost-state"
+            | "data-flow-records"
+            | "data-flow-incomplete"
+            | "atis-latch"
+            | "session-owner"
+            | "tools-used"
+            | "frame-link"
+            | "derived-from"
+            | "artifact-autoreact-ledger"
+            | "artifact-comment-monitor"
+    )
 }
 
 /// `<root>/<project-dir>/...` -> the project dir name.
@@ -236,8 +274,17 @@ fn push_assistant(raw: RawLine, session: &mut Session, model_counts: &mut BTreeM
         return;
     };
     let ts = parse_ts(&raw.timestamp);
-    let model = msg.model.clone();
-    let synthetic = raw.is_api_error || model.as_deref() == Some("<synthetic>");
+    let synthetic = raw.is_api_error || msg.model.as_deref() == Some("<synthetic>");
+    // Non-standard billing modes become a model variant so they are priced from
+    // their published rates and reported as their own rows.
+    let model = match (&msg.model, &msg.usage) {
+        (Some(m), Some(u)) if !synthetic => Some(crate::pricing::with_variants(
+            m,
+            u.speed.as_deref() == Some("fast"),
+            u.inference_geo.as_deref() == Some("us"),
+        )),
+        (m, _) => m.clone(),
+    };
     if let Some(m) = &model {
         if !synthetic {
             *model_counts.entry(m.clone()).or_default() += 1;
@@ -563,6 +610,12 @@ struct RawUsage {
     cache_creation_input_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
     cache_creation: Option<RawCacheCreation>,
+    /// `{thinking_tokens}` — the thinking share of `output_tokens` (v2.1.3xx+).
+    output_tokens_details: Option<RawOutputDetails>,
+    /// `"standard"` / `"fast"` (Anthropic fast mode).
+    speed: Option<String>,
+    /// `"global"` / `"us"` (US-only inference, 1.1x) / `"not_available"`.
+    inference_geo: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -571,11 +624,29 @@ struct RawCacheCreation {
     ephemeral_1h_input_tokens: Option<u64>,
 }
 
+#[derive(Deserialize)]
+struct RawOutputDetails {
+    thinking_tokens: Option<u64>,
+}
+
 impl RawUsage {
     fn into_usage(self) -> Usage {
+        // `output_tokens` ALREADY includes extended thinking (verified v2.1.178).
+        // When the exact thinking share is reported, split it out disjointly so
+        // `known_total` is unchanged and thinking is exact; otherwise leave
+        // `thinking` unknown and attribute it from visible chars in
+        // `analysis::dedup` (CLAUDE.md §8.2).
+        let thinking = self
+            .output_tokens_details
+            .as_ref()
+            .and_then(|d| d.thinking_tokens);
+        let output = match (self.output_tokens, thinking) {
+            (Some(out), Some(think)) => Some(out.saturating_sub(think)),
+            (out, _) => out,
+        };
         Usage {
             input: self.input_tokens,
-            output: self.output_tokens,
+            output,
             cache_creation: self.cache_creation_input_tokens,
             cache_creation_5m: self
                 .cache_creation
@@ -586,11 +657,7 @@ impl RawUsage {
                 .as_ref()
                 .and_then(|c| c.ephemeral_1h_input_tokens),
             cache_read: self.cache_read_input_tokens,
-            // Claude Code's `output_tokens` ALREADY includes extended-thinking
-            // tokens (verified v2.1.178) — keep this None so `known_total` does not
-            // double-count; thinking is surfaced as a char-measured attribution of
-            // output in `analysis::dedup` instead (CLAUDE.md §8.2).
-            thinking: None,
+            thinking: thinking.filter(|_| self.output_tokens.is_some()),
         }
     }
 }
@@ -633,5 +700,79 @@ mod tests {
         );
         assert_eq!(session.events.len(), 2, "assistant event + spawn event");
         assert_eq!(session.events[1].kind, EventKind::SubAgentSpawn);
+    }
+
+    fn empty_session() -> Session {
+        Session {
+            id: "s".into(),
+            agent: "claude-code".into(),
+            project: None,
+            model: None,
+            parent_session: None,
+            started_at: None,
+            ended_at: None,
+            events: Vec::new(),
+            sub_agents: Vec::new(),
+            skipped_lines: 0,
+        }
+    }
+
+    fn assistant_with_usage(usage: &str) -> Event {
+        let line = format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","requestId":"req_1","message":{{"role":"assistant","model":"claude-opus-5-5","content":[{{"type":"thinking","thinking":"","signature":"x"}}],"usage":{usage}}}}}"#
+        );
+        let raw: RawLine = serde_json::from_str(&line).unwrap();
+        let mut session = empty_session();
+        push_assistant(raw, &mut session, &mut BTreeMap::new());
+        session.events.remove(0)
+    }
+
+    /// v2.1.3xx reports the thinking share of output exactly: it is split out
+    /// disjointly, so the request total is unchanged.
+    #[test]
+    fn reported_thinking_tokens_split_out_of_output() {
+        let event = assistant_with_usage(
+            r#"{"input_tokens":2,"output_tokens":268,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens_details":{"thinking_tokens":202},"speed":"standard","inference_geo":"global"}"#,
+        );
+        let usage = event.usage.unwrap();
+        assert_eq!(usage.output, Some(66));
+        assert_eq!(usage.thinking, Some(202));
+        assert_eq!(usage.known_total(), 2 + 268 + 100, "total unchanged");
+        assert_eq!(event.model.as_deref(), Some("claude-opus-5-5"));
+
+        // Older lines without the field: thinking stays inside output.
+        let old = assistant_with_usage(r#"{"input_tokens":2,"output_tokens":268}"#);
+        let usage = old.usage.unwrap();
+        assert_eq!((usage.output, usage.thinking), (Some(268), None));
+    }
+
+    /// Fast mode and US-only inference become model variants priced from the
+    /// published tables.
+    #[test]
+    fn billing_modes_become_model_variants() {
+        let fast = assistant_with_usage(r#"{"input_tokens":1,"output_tokens":1,"speed":"fast"}"#);
+        assert_eq!(fast.model.as_deref(), Some("claude-opus-5-5[fast]"));
+        let us =
+            assistant_with_usage(r#"{"input_tokens":1,"output_tokens":1,"inference_geo":"us"}"#);
+        assert_eq!(us.model.as_deref(), Some("claude-opus-5-5[us]"));
+        let both = assistant_with_usage(
+            r#"{"input_tokens":1,"output_tokens":1,"speed":"fast","inference_geo":"us"}"#,
+        );
+        assert_eq!(both.model.as_deref(), Some("claude-opus-5-5[fast,us]"));
+        assert!(crate::pricing::lookup("claude-opus-5-5[fast,us]").is_some());
+    }
+
+    #[test]
+    fn current_bookkeeping_lines_are_recognized() {
+        for kind in [
+            "api-request",
+            "cost-state",
+            "data-flow-records",
+            "tools-used",
+        ] {
+            assert!(is_bookkeeping(kind), "{kind}");
+        }
+        assert!(!is_bookkeeping("assistant"));
+        assert!(!is_bookkeeping("brand-new-line-type"));
     }
 }
