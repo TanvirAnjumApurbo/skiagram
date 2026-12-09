@@ -9,9 +9,81 @@ checksums.
 
 | Version | Published (UTC) | Tag commit | Release | Compare |
 | --- | --- | --- | --- | --- |
+| `v0.2.0` | 2026-12-09 16:22 | [`f132deb`](https://github.com/TanvirAnjumApurbo/skiagram/commit/f132deba78bdfb5cad0dd9d9b881b96b085c014c) | [Artifacts and notes](https://github.com/TanvirAnjumApurbo/skiagram/releases/tag/v0.2.0) | [`v0.1.2...v0.2.0`](https://github.com/TanvirAnjumApurbo/skiagram/compare/v0.1.2...v0.2.0) |
 | `v0.1.2` | 2026-07-31 18:16 | [`44f4e0b`](https://github.com/TanvirAnjumApurbo/skiagram/commit/44f4e0b340fed12b4b7e52c401a144b535bc98bb) | [Artifacts and notes](https://github.com/TanvirAnjumApurbo/skiagram/releases/tag/v0.1.2) | [`v0.1.1...v0.1.2`](https://github.com/TanvirAnjumApurbo/skiagram/compare/v0.1.1...v0.1.2) |
 | `v0.1.1` | 2026-06-22 05:33 | [`bb3bd8b`](https://github.com/TanvirAnjumApurbo/skiagram/commit/bb3bd8ba49850cf5a2d0d68439188179c183f9b5) | [Artifacts and notes](https://github.com/TanvirAnjumApurbo/skiagram/releases/tag/v0.1.1) | [`v0.1.0...v0.1.1`](https://github.com/TanvirAnjumApurbo/skiagram/compare/v0.1.0...v0.1.1) |
 | `v0.1.0` | 2026-06-19 19:40 | [`eeb6414`](https://github.com/TanvirAnjumApurbo/skiagram/commit/eeb6414da76fa782d7c83e742d3d1e4d1f9ec055) | [Artifacts and notes](https://github.com/TanvirAnjumApurbo/skiagram/releases/tag/v0.1.0) | Initial public release |
+
+## v0.2.0 — model pricing and agent format refresh
+
+Released with a pricing snapshot dated 2026-12-09, after re-verifying every adapter against real
+local logs (Claude Code v2.1.330, Codex 0.14x/0.150, Copilot CLI 1.0.92).
+
+### Added
+
+- Standard direct-API pricing for Claude Fable and Mythos 5.2 and 5.1, Opus 5.5, Sonnet 5.5, and
+  Haiku 5.5 with its above-100K prompt tier; GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, GPT-6
+  Astra/Sol/Luna/Cyber, and the GPT-5.2/5.1/5, GPT-4.1/4o, and o3 families; Gemini 4
+  Carbon/Neon/Hydrogen/Argon and Gemini 3.8 Flash.
+- Date-aware pricing: official promotional and introductory prices apply by each request's UTC
+  date (Gemini 3.8/3.6 Flash through 2026-12-31, Gemini 4 Carbon through 2026-11-30).
+- Claude billing modes: fast mode and US-only inference are priced from Anthropic's published
+  table and multiplier and reported as `model[fast]` / `model[us]` rows.
+- Codex: compressed `rollout-*.jsonl.zst` rollouts, the `token_usage_record` ledger (including
+  compaction requests), sub-agent folding into the root session, and MCP / freeform tool attribution.
+- Copilot CLI: per-model session usage from `session.shutdown` and the model chosen by `auto` mode.
+- Exact thinking tokens from Claude Code and a Thinking column across the summary, JSON, and TUI.
+
+### Fixed
+
+- Codex: re-announced `token_count` events and the parent history replayed by forked sub-agents are
+  no longer counted twice.
+- Separately reported reasoning/thinking tokens (Codex, Gemini) now count toward token totals.
+- Current Claude Code, Codex, and Copilot bookkeeping lines are no longer reported as skipped.
+
+### Changed
+
+- Claude Sonnet 5 keeps $2/$10: Anthropic made the launch price standard and cancelled the
+  2026-09-01 increase noted for v0.1.2.
+- Codex sessions are identified by thread id. The minimum supported Rust version is 1.87.
+- `skiagram-core` API: owned `ModelPricing` lookups, date-aware lookups, and thinking fields on
+  `Rollup` and `DedupStats`.
+
+### Important pricing notes
+
+- The Gemini Flash promotion ends 2026-12-31 and the standard rate starts 2027-01-01; both are
+  embedded and applied by date, so no snapshot refresh is needed at the boundary.
+- Gemini 3.6 Flash's promotional start (2026-08-13) is dated from archived copies of Google's
+  pricing page; Google's changelog does not record it. See [`docs/pricing.md`](docs/pricing.md).
+
+### Release process notes
+
+- The first tag push, at
+  [`bb28d55`](https://github.com/TanvirAnjumApurbo/skiagram/commit/bb28d5535e0228e599079536917be98350bbe2e9),
+  was cancelled before anything was published: GitHub had retired the `macos-14` runner image that
+  cargo-dist 0.32 selects for `aarch64-apple-darwin`.
+  [`f132deb`](https://github.com/TanvirAnjumApurbo/skiagram/commit/f132deba78bdfb5cad0dd9d9b881b96b085c014c)
+  pinned `macos-15`, and the unpublished `v0.2.0` tag was moved to it.
+- macOS arm64 runner capacity was constrained on release day; the Apple Silicon build succeeded on
+  a re-run of the failed job.
+- The WinGet workflow first failed while syncing the `winget-pkgs` fork, because `WINGET_TOKEN` lacks
+  the `workflow` scope that upstream's new workflow files require. The fork was synced with
+  maintainer credentials, and the second dispatch succeeded.
+
+### Distribution record
+
+- GitHub published five platform archives, their checksums, source archive, shell and PowerShell
+  installers, npm package tarball, Homebrew formula, and unified checksum file.
+- `skiagram` and `skiagram-core` `0.2.0` were published to crates.io, and the Homebrew tap formula
+  was updated to `0.2.0`.
+- Scoop `0.2.0` was published in
+  [`scoop-bucket`](https://github.com/TanvirAnjumApurbo/scoop-bucket/commit/a65ece53469802b7519174a58aad9167bffda4bb).
+- WinGet `0.2.0` was submitted in
+  [`microsoft/winget-pkgs#501684`](https://github.com/microsoft/winget-pkgs/pull/501684). Microsoft
+  review was still pending when this entry was recorded.
+- npm was **not** published: the publish job failed with `E404` on `PUT`, consistent with the
+  `NPM_TOKEN` secret (set 2026-06-18) having expired. `npm` still serves `0.1.2` until the secret is
+  replaced and the failed job is re-run.
 
 ## v0.1.2 — provider-aware pricing refresh
 
