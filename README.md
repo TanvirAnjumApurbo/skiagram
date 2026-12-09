@@ -16,7 +16,7 @@ Local-first. Single static binary. <strong>Nothing ever leaves your machine.</st
 <a href="https://crates.io/crates/skiagram"><img alt="crates.io" src="https://img.shields.io/crates/v/skiagram?style=flat-square&logo=rust&logoColor=white"></a>
 <a href="https://crates.io/crates/skiagram"><img alt="Downloads" src="https://img.shields.io/crates/d/skiagram?style=flat-square&label=downloads"></a>
 <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue?style=flat-square"></a>
-<a href="https://www.rust-lang.org"><img alt="Rust 1.85+" src="https://img.shields.io/badge/Rust-1.85%2B-CE412B?style=flat-square&logo=rust&logoColor=white"></a>
+<a href="https://www.rust-lang.org"><img alt="Rust 1.87+" src="https://img.shields.io/badge/Rust-1.87%2B-CE412B?style=flat-square&logo=rust&logoColor=white"></a>
 <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-555?style=flat-square">
 <img alt="Network: zero by default" src="https://img.shields.io/badge/network-zero%20by%20default-3fb950?style=flat-square">
 <a href="https://github.com/TanvirAnjumApurbo/skiagram/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/TanvirAnjumApurbo/skiagram?style=flat-square&logo=github&label=stars"></a>
@@ -74,11 +74,15 @@ repeats the request's token usage, so a single API request shows up as **2 to 10
 `requestId`** (real data we measured: 642 lines for 262 requests). Naive summation multiplies your
 spend by that factor. skiagram:
 
-- **Deduplicates per request** before summing anything (the core accounting step).
+- **Deduplicates per request** before summing anything (the core accounting step), including
+  Codex's re-announced usage events and the parent history that forked sub-agents replay.
 - **Prices cache reads, 5-minute cache writes, and 1-hour cache writes separately.** They differ by
   up to ~10×, and lumping them quietly inflates or deflates your bill.
-- **Attributes extended-thinking tokens** as a *measured* share of output (they're already inside
-  `output_tokens`, verified on 2,268 real requests, so we never invent a phantom undercount).
+- **Reports thinking tokens exactly** in their own column whenever the agent records a count
+  (current Claude Code, Codex, Gemini, Copilot), and as a *measured* share of output for older logs
+  that don't (it's already inside `output_tokens` there, so no phantom undercount is invented).
+- **Prices by date and billing mode.** Official promotional windows apply on the request's date,
+  and Claude fast mode / US-only inference use their own published rates.
 - **Treats absence as unknown, not zero.** A missing usage field becomes a stated *lower bound*;
   requests missing a model or required token-category rate are listed as *unpriced*, never guessed.
 
@@ -112,7 +116,7 @@ One static binary you can drop anywhere.
 
 skiagram is a single static binary. Pick whichever channel fits your setup; every command is one line.
 
-**Cargo** (any OS with Rust ≥ 1.85):
+**Cargo** (any OS with Rust ≥ 1.87):
 
 ```bash
 cargo install skiagram
@@ -239,14 +243,18 @@ skiagram flame --fold | flamegraph.pl > spend.svg
 
 ```text
 TOTALS (deduplicated)
- Requests   Input   Output   Cache read   Cache write   Total tokens   Est. cost
-        6   5,600      980       11,000           500         18,080     $0.0319
+ Requests   Input   Output   Thinking   Cache read   Cache write   Total tokens   Est. cost
+        6   5,600      980          0       11,000           500         18,080     $0.0319
 
 requestId dedup: collapsed 2 duplicate line(s) into 6 request(s); naive per-line
 summing would report 30,850 tokens (+71% overcount avoided)
-extended thinking: used in 1 of 6 request(s); already counted inside Output above; visible thinking ~414 est. token(s)
+extended thinking without a reported count: 1 of 6 request(s); already counted inside Output above;
+visible thinking ~414 est. token(s)
 sub-agent share: 1,300 tokens across 1 request(s) ($0.0087), attributed to parent sessions
 ```
+
+Current agent logs report thinking exactly; those tokens land in the **Thinking** column instead
+(`thinking: N token(s) reported by the agent …`).
 
 Every number is traceable to `(model, token type, unit price)`, with no magic constants.
 
@@ -285,21 +293,32 @@ the picture and the table can never disagree.
 - **Dedup rule.** Assistant lines are grouped by `requestId`; usage counters take the field-wise
   **MAX** (lines either repeat identical usage or grow monotonically while streaming). Lines without
   a `requestId` are never merged.
+- **Codex ledger.** Codex reports one request up to three ways. skiagram reads compressed
+  `rollout-*.jsonl.zst` files, counts each `token_usage_record` once by response id, drops
+  `token_count` events that merely re-announce or mirror a request, keeps compaction requests
+  that only the record ledger reports, and skips the parent history a forked sub-agent replays.
 - **Provider-aware cache pricing.** Cache reads and writes use each provider's published rates;
   unsupported dimensions are never filled with generic multipliers. Anthropic's 5-minute and
   1-hour writes, OpenAI cache writes, and Google cached reads remain distinct.
-- **Long-context pricing.** Provider-published thresholds are applied to the whole known prompt;
-  skiagram currently supports OpenAI's above-272K and Gemini's above-200K tiers.
+- **Long-context pricing.** Provider-published thresholds are applied to the whole known prompt:
+  OpenAI's above-272K, Gemini 3.1 Pro's above-200K, and Claude Haiku 5.5's above-100K tiers.
+- **Dated prices and billing modes.** Promotional or introductory prices apply only within their
+  official date window, by each request's UTC date. Claude Code's `speed: "fast"` and
+  `inference_geo: "us"` are priced from Anthropic's fast-mode table and 1.1× multiplier, and show
+  as `model[fast]` / `model[us]` rows.
 - **Thinking tokens.** Claude Code's `output_tokens` *already includes* extended-thinking tokens
-  (verified), so we never add an estimate on top. When an agent reports thinking as a *separate*
-  count (Codex, Gemini), we keep it disjoint so the sum still balances.
+  (verified); current builds also report that share exactly, so it is split into the Thinking
+  column without changing the total. Codex, Gemini, and Copilot report reasoning as its own count,
+  kept disjoint so the sum still balances.
 - **Absence is not zero.** A missing usage field makes that total a stated lower bound; unpriced
   models are listed, not guessed.
 - **Estimates, not invoices.** Costs come from public pricing and are labeled as estimates.
 
 The embedded price snapshot keeps package-manager and default source builds fully **offline**. The
-`v0.1.2` snapshot covers the current Claude 5, GPT-5.6/5.5/5.4, and Gemini
-3.6/3.5 plus 3.1 Pro API models.
+`v0.2.0` snapshot (refreshed 2026-12-09) covers Claude Fable/Mythos 5.2, 5.1, and 5, Opus 5.5 and 5,
+Sonnet 5.5 and 5, and Haiku 5.5; GPT-6.2/6.1/6 (Astra, Sol, Terra, Luna), GPT-5.6/5.5/5.4, and the
+earlier GPT-5 family; and Gemini 4 (Carbon, Neon, Hydrogen), 3.8/3.6 Flash, 3.5 Flash-Lite, and
+3.1 Pro.
 See the exact model IDs, rates, dates, tiers, and official sources in [Pricing](docs/pricing.md).
 `--refresh-pricing` updates an opt-in custom build from LiteLLM and caches the result for later
 offline runs; it is available only when compiling with `--features network`, not in prebuilt
@@ -338,10 +357,10 @@ and how many times the window filled up and got compacted.
 
 | Agent | Status | Notes |
 | --- | :---: | --- |
-| **Claude Code** | ✅ | discover + parse + dedup + sub-agent folding + thinking attribution |
-| **Codex CLI** | ✅ | real token reconciliation (cumulative vs per-request delta) |
+| **Claude Code** | ✅ | dedup + sub-agent folding + exact thinking + fast / US-only billing modes |
+| **Codex CLI** | ✅ | plain and zstd-compressed rollouts, per-request ledger reconciliation, sub-agent folding |
 | **Gemini CLI** | ✅ | real per-message tokens, dedup by message id, disjoint thoughts |
-| **Copilot CLI** | ✅ | structural (Copilot logs no per-request billing tokens) |
+| **Copilot CLI** | ✅ | per-model session totals from current builds, plus structure (no per-request usage) |
 | **Cursor** | ⬜ | deferred: per-request `tokenCount` is ~99% zeroed; needs bundled `rusqlite` |
 
 Adding a new agent is one trait implementation. See [Contributing](#contributing).
@@ -429,15 +448,16 @@ pricing; no terminal I/O, no network) and **`skiagram`** (the CLI + TUI binary t
 
 ## 🗺️ Project status
 
-**skiagram `v0.1.2` is the current release.** It ships:
+**skiagram `v0.2.0` is the current release.** It ships:
 
-- Correct, deduplicated token + cost accounting
-- Adapters for **Claude Code**, **Codex CLI**, **Gemini CLI**, and **Copilot CLI**
+- Correct, deduplicated token + cost accounting, with exact thinking tokens where agents report them
+- Adapters for **Claude Code**, **Codex CLI** (including compressed rollouts), **Gemini CLI**, and
+  **Copilot CLI** (including per-model session usage)
 - Context-window bloat attribution, sub-agent attribution, anomaly detection, and task classification
 - Flamegraph SVG export, an interactive TUI, and live-tail (`watch`)
 - A config file, optional online pricing refresh, and a fully offline default build
-- Provider-aware pricing for Claude 5, GPT-5.6/5.5/5.4, and Gemini 3.6/3.5 plus 3.1 Pro, including
-  cache-token categories and published long-context tiers
+- Provider-aware pricing for Claude 5.x, GPT-6.x/5.x, and Gemini 4/3.x, including cache-token
+  categories, published long-context tiers, dated promotional windows, and Claude billing modes
 
 **Planned next:** a Cursor adapter (waiting on usable per-request token data), refreshable-pricing UX
 polish, and a homebrew-core submission.

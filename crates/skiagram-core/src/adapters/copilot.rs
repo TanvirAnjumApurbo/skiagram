@@ -1,4 +1,5 @@
-//! GitHub Copilot CLI adapter — STRUCTURAL ONLY (v0.4).
+//! GitHub Copilot CLI adapter — structure, plus per-model SESSION usage on
+//! current builds.
 //!
 //! Reads `~/.copilot/session-state/` (READ-ONLY) in two layouts seen on real
 //! installs:
@@ -10,19 +11,24 @@
 //! `$HOME` on Windows, so an explicit override is required for testability —
 //! mirrors Claude Code's `CLAUDE_CONFIG_DIR`).
 //!
-//! ## Honesty: Copilot does NOT log per-request token usage (CLAUDE.md §8.5)
+//! ## Usage: per session and model, never per request (CLAUDE.md §8.5)
 //!
-//! Copilot's event log records conversation STRUCTURE — sessions, model choices
-//! and switches, turns, tool requests/results, reasoning presence, and content
-//! sizes — but it does **not** record per-request billing token counts
-//! (input/output/cache). The only token-ish fields are `session.truncation`
-//! (context-window limits, not billing) and a `responseTokenLimit` in tool
-//! telemetry (a cap, not a count). Neither is billable usage.
-//!
-//! Therefore every [`Event::usage`] this adapter emits is `None` — UNKNOWN, not
-//! zero. We surface the structure and leave spend explicitly unknown rather than
-//! invent or estimate it. (`summary` will show 0 priced tokens but a populated
-//! `by_tool` — that is the correct, honest outcome.)
+//! Copilot records no per-REQUEST billing token counts. Current builds
+//! (VERIFIED 2026-12-09, Copilot CLI 1.0.92) end a session with a
+//! `session.shutdown` event whose `data.modelMetrics.<model>.usage` holds that
+//! session's totals per model: `{inputTokens, outputTokens, cacheReadTokens,
+//! cacheWriteTokens, reasoningTokens}` plus `requests.count`. VERIFIED
+//! conventions: `inputTokens == uncached input + cacheReadTokens +
+//! cacheWriteTokens` (it matches the event's own `tokenDetails` breakdown on
+//! every sample) and `reasoningTokens ≤ outputTokens` (OpenAI convention). Each
+//! model's totals become ONE usage event mapped disjointly, keyed
+//! `copilot-session:<model>` so a repeated shutdown merges by max instead of
+//! double counting. TODO(verify): no resumed session with two shutdowns was
+//! present, so whether a resumed run reports cumulative or per-run totals is
+//! unverified — max-merge is exact for cumulative totals and a lower bound
+//! otherwise. Sessions without a shutdown (older builds, crashed runs) keep
+//! `usage = None`: UNKNOWN, not zero. Requests in the summary are therefore
+//! session×model aggregates for Copilot, not individual API calls.
 //!
 //! Schema (VERIFIED on real local files, 2026-06-16 — ≥3 nested sessions plus a
 //! flat one were present under `~/.copilot/session-state/`; their content is
@@ -43,6 +49,13 @@
 //! - `tool.execution_complete` — `data.{toolCallId, success, result, model}` ->
 //!   `ToolResult` linked by `tool_use_id = toolCallId`.
 //! - `session.truncation` — context-window fill info, NOT per-request billing.
+//! - `session.auto_mode_resolved` — `data.chosenModel`: the model "auto" mode
+//!   picked (counted toward the session model instead of the literal `auto`).
+//! - `session.shutdown` — per-model session usage (see above).
+//! - No spend, recognized (VERIFIED 1.0.92): `hook.*`, `permission.*`,
+//!   `session.usage_checkpoint` (premium-request counters only),
+//!   `session.error`, `system.message`, `subagent.deselected`, `skill.*`,
+//!   `external_tool.*`.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -53,7 +66,7 @@ use serde::Deserialize;
 
 use crate::adapters::Adapter;
 use crate::error::CoreError;
-use crate::model::{Event, EventKind, Session, SessionRef, ToolCall};
+use crate::model::{Event, EventKind, Session, SessionRef, ToolCall, Usage};
 
 /// GitHub Copilot CLI (`~/.copilot`).
 pub struct Copilot;
@@ -165,6 +178,10 @@ impl Adapter for Copilot {
                 Some("user.message") => push_user(&raw, &mut session),
                 Some("assistant.message") => push_assistant(&raw, &mut session, &mut model_counts),
                 Some("tool.execution_complete") => push_tool_result(&raw, &mut session),
+                Some("session.auto_mode_resolved") => apply_auto_mode(&raw, &mut model_counts),
+                Some("session.shutdown") => {
+                    push_session_usage(&raw, &mut session, &mut model_counts)
+                }
                 // Bookkeeping / boundary lines that carry no token spend and no
                 // tool linkage we need. Kept explicit so the skip stat means
                 // *unexpected*, not "merely uninteresting".
@@ -172,7 +189,19 @@ impl Adapter for Copilot {
                     "assistant.turn_start"
                     | "assistant.turn_end"
                     | "tool.execution_start"
-                    | "session.truncation",
+                    | "session.truncation"
+                    | "session.usage_checkpoint"
+                    | "session.error"
+                    | "system.message"
+                    | "subagent.deselected"
+                    | "hook.start"
+                    | "hook.end"
+                    | "permission.requested"
+                    | "permission.completed"
+                    | "skill.invoked"
+                    | "skill.context_delivered_ref"
+                    | "external_tool.requested"
+                    | "external_tool.completed",
                 ) => {}
                 other => {
                     session.skipped_lines += 1;
@@ -247,8 +276,10 @@ fn apply_session_start(
             session.project = cwd_basename(cwd);
         }
     }
+    // `auto` is a router, not a model: the resolved choice is tallied instead
+    // (`session.auto_mode_resolved`).
     if let Some(model) = data.selected_model.as_deref() {
-        if !model.is_empty() {
+        if !model.is_empty() && model != "auto" {
             *model_counts.entry(model.to_string()).or_default() += 1;
         }
     }
@@ -305,6 +336,77 @@ fn apply_model_change(raw: &RawLine, model_counts: &mut BTreeMap<String, u64>) {
         .filter(|m| !m.is_empty())
     {
         *model_counts.entry(model.to_string()).or_default() += 1;
+    }
+}
+
+/// `auto` mode resolved to a concrete model for the next turn.
+fn apply_auto_mode(raw: &RawLine, model_counts: &mut BTreeMap<String, u64>) {
+    if let Some(model) = raw
+        .data
+        .as_ref()
+        .and_then(|d| d.chosen_model.as_deref())
+        .filter(|m| !m.is_empty())
+    {
+        *model_counts.entry(model.to_string()).or_default() += 1;
+    }
+}
+
+/// `session.shutdown` → one usage event per model with the session's totals,
+/// mapped disjointly (see module docs). Keyed by model so dedup merges a
+/// repeated shutdown by max rather than summing it twice (§8.1).
+fn push_session_usage(
+    raw: &RawLine,
+    session: &mut Session,
+    model_counts: &mut BTreeMap<String, u64>,
+) {
+    let Some(data) = &raw.data else {
+        session.skipped_lines += 1;
+        return;
+    };
+    let ts = parse_ts(&raw.timestamp);
+    for (model, metrics) in &data.model_metrics {
+        let Some(u) = &metrics.usage else { continue };
+        if model.is_empty() {
+            continue;
+        }
+        *model_counts.entry(model.clone()).or_default() += 1;
+        let usage = map_session_usage(u);
+        session.events.push(Event {
+            kind: EventKind::Assistant,
+            ts,
+            request_id: Some(format!("copilot-session:{model}")),
+            model: Some(model.clone()),
+            usage: Some(usage),
+            tool_calls: Vec::new(),
+            sidechain: false,
+            content_summary: Some("session usage (per-model total)".to_string()),
+            content_chars: 0,
+            thinking_chars: 0,
+            has_thinking: u.reasoning_tokens.unwrap_or(0) > 0,
+            tool_use_id: None,
+            attachment_kind: None,
+            item_count: 0,
+        });
+    }
+}
+
+/// Map Copilot's per-model session totals DISJOINTLY into [`Usage`]:
+/// `inputTokens` includes cached reads and writes, and reasoning is a subset of
+/// output, so both subsets are split out (saturating on bad data, §9).
+fn map_session_usage(u: &RawModelUsage) -> Usage {
+    let read = u.cache_read_tokens.unwrap_or(0);
+    let write = u.cache_write_tokens.unwrap_or(0);
+    let reasoning = u.reasoning_tokens.unwrap_or(0);
+    Usage {
+        input: u
+            .input_tokens
+            .map(|i| i.saturating_sub(read).saturating_sub(write)),
+        output: u.output_tokens.map(|o| o.saturating_sub(reasoning)),
+        cache_creation: u.cache_write_tokens,
+        cache_creation_5m: None,
+        cache_creation_1h: None,
+        cache_read: u.cache_read_tokens,
+        thinking: u.reasoning_tokens,
     }
 }
 
@@ -469,6 +571,35 @@ struct RawData {
     result: Option<serde_json::Value>,
     /// Present on some assistant / tool-completion lines.
     model: Option<String>,
+    // session.auto_mode_resolved
+    #[serde(rename = "chosenModel")]
+    chosen_model: Option<String>,
+    // session.shutdown — per-model session totals (BTreeMap: deterministic order).
+    #[serde(rename = "modelMetrics")]
+    model_metrics: BTreeMap<String, RawModelMetrics>,
+}
+
+/// One `session.shutdown` `modelMetrics` entry.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawModelMetrics {
+    usage: Option<RawModelUsage>,
+}
+
+/// Per-model session totals (`modelMetrics.<model>.usage`).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawModelUsage {
+    #[serde(rename = "inputTokens")]
+    input_tokens: Option<u64>,
+    #[serde(rename = "outputTokens")]
+    output_tokens: Option<u64>,
+    #[serde(rename = "cacheReadTokens")]
+    cache_read_tokens: Option<u64>,
+    #[serde(rename = "cacheWriteTokens")]
+    cache_write_tokens: Option<u64>,
+    #[serde(rename = "reasoningTokens")]
+    reasoning_tokens: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -584,6 +715,55 @@ mod tests {
             cwd_basename("C:\\Users\\dev\\acme-app\\").as_deref(),
             Some("acme-app")
         );
+    }
+
+    /// `session.shutdown` per-model totals map disjointly: `inputTokens` includes
+    /// cached reads + writes, reasoning is inside output — so the request total
+    /// equals inputTokens + outputTokens.
+    #[test]
+    fn shutdown_model_metrics_become_disjoint_session_usage() {
+        let line = r#"{"type":"session.shutdown","timestamp":"2026-11-23T10:00:00Z","data":{"shutdownType":"routine","totalPremiumRequests":2,"modelMetrics":{"gpt-5.6-luna":{"requests":{"count":9,"cost":2},"usage":{"inputTokens":751592,"outputTokens":1943,"cacheReadTokens":662952,"cacheWriteTokens":88613,"reasoningTokens":1111}}}}}"#;
+        let raw: RawLine = serde_json::from_str(line).unwrap();
+        let mut session = empty_session();
+        let mut counts = BTreeMap::new();
+        push_session_usage(&raw, &mut session, &mut counts);
+
+        assert_eq!(session.events.len(), 1);
+        let ev = &session.events[0];
+        assert_eq!(ev.kind, EventKind::Assistant);
+        assert_eq!(ev.model.as_deref(), Some("gpt-5.6-luna"));
+        assert_eq!(
+            ev.request_id.as_deref(),
+            Some("copilot-session:gpt-5.6-luna")
+        );
+        let u = ev.usage.unwrap();
+        assert_eq!(u.input, Some(27), "uncached input");
+        assert_eq!(u.cache_read, Some(662_952));
+        assert_eq!(u.cache_creation, Some(88_613));
+        assert_eq!(u.output, Some(832));
+        assert_eq!(u.thinking, Some(1111));
+        assert_eq!(u.known_total(), 751_592 + 1_943);
+        assert!(ev.has_thinking);
+        assert_eq!(counts.get("gpt-5.6-luna"), Some(&1));
+    }
+
+    /// `auto` is never reported as the model; the resolved choice is.
+    #[test]
+    fn auto_mode_tallies_the_resolved_model() {
+        let start: RawLine = serde_json::from_str(
+            r#"{"type":"session.start","timestamp":"2026-11-23T09:00:00Z","data":{"selectedModel":"auto","context":{"cwd":"/w/app"}}}"#,
+        )
+        .unwrap();
+        let resolved: RawLine = serde_json::from_str(
+            r#"{"type":"session.auto_mode_resolved","timestamp":"2026-11-23T09:00:01Z","data":{"chosenModel":"gpt-5.6-luna"}}"#,
+        )
+        .unwrap();
+        let mut session = empty_session();
+        let mut counts = BTreeMap::new();
+        apply_session_start(&start, &mut session, &mut counts);
+        apply_auto_mode(&resolved, &mut counts);
+        assert!(!counts.contains_key("auto"));
+        assert_eq!(counts.get("gpt-5.6-luna"), Some(&1));
     }
 
     #[test]

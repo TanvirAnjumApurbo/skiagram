@@ -1,0 +1,5 @@
+{"sessionId":"dated001-1111-2222-3333-444455556666","projectHash":"deadbeefcafe0002","startTime":"2026-12-31T23:00:00.000Z","lastUpdated":"2027-01-01T00:45:00.000Z","kind":"main"}
+{"id":"u1","timestamp":"2026-12-31T23:00:00.000Z","type":"user","content":[{"text":"draft the release notes (synthetic fixture)"}]}
+{"id":"g1","timestamp":"2026-12-31T23:30:00.000Z","type":"gemini","content":"Draft ready. (synthetic)","thoughts":[],"tokens":{"input":1000000,"output":100000,"cached":0,"thoughts":50000,"tool":0,"total":1150000},"model":"gemini-3.8-flash"}
+{"id":"u2","timestamp":"2027-01-01T00:30:00.000Z","type":"user","content":[{"text":"now shorten it (synthetic fixture)"}]}
+{"id":"g2","timestamp":"2027-01-01T00:45:00.000Z","type":"gemini","content":"Shortened. (synthetic)","thoughts":[],"tokens":{"input":1000000,"output":100000,"cached":0,"thoughts":50000,"tool":0,"total":1150000},"model":"gemini-3.8-flash"}

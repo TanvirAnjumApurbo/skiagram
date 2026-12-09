@@ -43,7 +43,8 @@ fn fmt_time(ts: Option<jiff::Timestamp>) -> String {
 
 /// Space-joined status markers: `↳sub` for sub-agent turns, `think?` when thinking
 /// was encrypted/unmeasurable, else `think` when thinking was present (its tokens
-/// are already inside Output).
+/// are in the Think column when the agent reported a count, otherwise inside
+/// Output; `?` in Think means no count was reported).
 fn fmt_flags(sidechain: bool, has_thinking: bool, thinking_encrypted: bool) -> String {
     let mut flags = Vec::new();
     if sidechain {
@@ -108,6 +109,7 @@ pub fn draw(frame: &mut Frame, detail: &SessionDetail, state: &mut TableState) {
                 t.model.clone().unwrap_or_else(|| "?".into()),
                 fmt_known(t.usage.input),
                 fmt_known(t.usage.output),
+                fmt_known(t.usage.thinking),
                 fmt_known(t.usage.cache_read),
                 fmt_known(t.usage.cache_creation),
                 t.cost_usd.map(fmt_cost).unwrap_or_else(|| "?".into()),
@@ -124,6 +126,7 @@ pub fn draw(frame: &mut Frame, detail: &SessionDetail, state: &mut TableState) {
                 Constraint::Length(9),
                 Constraint::Length(9),
                 Constraint::Length(9),
+                Constraint::Length(9),
                 Constraint::Length(10),
                 Constraint::Length(8),
                 Constraint::Min(10),
@@ -135,6 +138,7 @@ pub fn draw(frame: &mut Frame, detail: &SessionDetail, state: &mut TableState) {
                 "Model",
                 "Input",
                 "Output",
+                "Think",
                 "Cache rd",
                 "Cache wr",
                 "Est. cost",

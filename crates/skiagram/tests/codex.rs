@@ -63,15 +63,29 @@ fn summary_json_has_exact_cumulative_totals() {
     //   cache_write  = (100+200+0)      + 0    = 300
     //   cache_read   = (0+500+1000)      + 200  = 1700
     //   output       = (150+200+500)     + 100  = 950
-    //   thinking is tracked on the request but Rollup.total_tokens excludes it.
+    //   thinking     = (50+100+0)        + 0    = 150
     assert_eq!(
         v["totals"]["requests"], 4,
         "3 main token_counts + 1 archived"
     );
     assert_eq!(v["totals"]["input"], 4800);
     assert_eq!(v["totals"]["output"], 950);
+    assert_eq!(v["totals"]["thinking"], 150);
     assert_eq!(v["totals"]["cache_creation"], 300);
     assert_eq!(v["totals"]["cache_read"], 1700);
+    // Total tokens now include reasoning, reconciling with Codex's cumulative
+    // totals (7000 main + 900 archived).
+    let total: u64 = [
+        "input",
+        "output",
+        "thinking",
+        "cache_creation",
+        "cache_read",
+    ]
+    .iter()
+    .map(|k| v["totals"][k].as_u64().expect("u64"))
+    .sum();
+    assert_eq!(total, 7900);
 
     // Codex never has a request_id on these events, so dedup never merges them:
     // every per-request delta survives as its own request.
@@ -84,6 +98,7 @@ fn summary_json_has_exact_cumulative_totals() {
         "incl. thinking subset"
     );
     assert_eq!(v["dedup"]["requests_with_thinking"], 2);
+    assert_eq!(v["dedup"]["requests_with_reported_thinking"], 2);
 
     // context_compacted → one compaction.
     assert_eq!(v["compactions"], 1);

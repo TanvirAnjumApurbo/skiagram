@@ -176,7 +176,7 @@ pub fn detect(
         let (records, _stats) = dedup_session(session, filter.since);
         for rec in records {
             let tokens = rec.usage.known_total();
-            let cost = pricing.cost_usd(rec.model.as_deref(), &rec.usage);
+            let cost = pricing.cost_usd_at(rec.model.as_deref(), &rec.usage, rec.ts);
             reqs.push(Req {
                 session_id: rec.session_id,
                 project: rec.project,

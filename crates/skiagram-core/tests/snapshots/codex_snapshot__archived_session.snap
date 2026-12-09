@@ -3,7 +3,7 @@ source: crates/skiagram-core/tests/codex_snapshot.rs
 expression: session
 ---
 {
-  "id": "rollout-2026-06-14T09-00-00-2a3b4c5d-6e7f-8091-bcde-f01234567890",
+  "id": "2a3b4c5d-6e7f-8091-bcde-f01234567890",
   "agent": "codex",
   "project": "/home/dev/blog",
   "model": "gpt-5.5-codex",

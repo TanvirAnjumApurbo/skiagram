@@ -7,7 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -22,6 +21,7 @@ walkdir.workspace = true
 jiff.workspace = true
 tracing.workspace = true
 directories.workspace = true
+ruzstd.workspace = true # Codex `.jsonl.zst` rollouts (decode-only, pure Rust)
 
 [dev-dependencies]
 insta.workspace = true
